@@ -1,0 +1,11 @@
+[project]
+name = "tsdb-iceberg"
+version = "0.1.0"
+description = "VictoriaMetrics as the ingest store, closed windows exported to an Iceberg table on S3"
+requires-python = ">=3.12"
+dependencies = [
+    "boto3",
+    "moto[server]",
+    "pyarrow",
+    "pyiceberg[sql-sqlite]",
+]

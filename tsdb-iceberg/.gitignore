@@ -1,0 +1,6 @@
+.venv/
+.bin/
+.downloads/
+.vm-data/
+.vmagent-data/
+catalog.db

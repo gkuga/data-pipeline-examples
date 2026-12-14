@@ -7,7 +7,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from common import REGISTER_BUCKET, connect, s3
+from common import REGISTER_BUCKET, connect, drop_response, s3
+from common import register as register_row
 
 
 def new_request_id():
@@ -17,11 +18,7 @@ def new_request_id():
 
 
 def register(request_id, key):
-    # OR IGNORE: the reconciler may have registered the object first.
-    connect().execute(
-        "INSERT OR IGNORE INTO registrations (request_id, key, status) VALUES (?, ?, 'uploaded')",
-        (request_id, key),
-    )
+    register_row(connect(), request_id, REGISTER_BUCKET, key)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -44,6 +41,9 @@ class Handler(BaseHTTPRequestHandler):
         except sqlite3.OperationalError as e:
             print(f"stored request_id {request_id}; registration deferred: {e}")
             self.reply(202, {"request_id": request_id, "registered": False})
+            return
+        if drop_response():
+            print(f"stored request_id {request_id}; dropping the response")
             return
         print(f"accepted request_id {request_id}")
         self.reply(200, {"request_id": request_id, "registered": True})

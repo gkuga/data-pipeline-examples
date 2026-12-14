@@ -1,9 +1,12 @@
 import json
+import os
 import time
 
 from botocore.exceptions import ClientError
 
 from common import ENQUEUE_QUEUE_NAME, connect, is_processed, mark_processed, process, sqs
+
+QUEUE_NAME = os.environ.get("QUEUE_NAME", ENQUEUE_QUEUE_NAME)
 
 
 def handle(db, message):
@@ -23,10 +26,10 @@ def receive(queue_url):
 
 def main():
     db = connect()
-    print(f"enqueue worker: polling {ENQUEUE_QUEUE_NAME}")
+    print(f"queue worker: polling {QUEUE_NAME}")
     while True:
         try:
-            queue_url = sqs.get_queue_url(QueueName=ENQUEUE_QUEUE_NAME)["QueueUrl"]
+            queue_url = sqs.get_queue_url(QueueName=QUEUE_NAME)["QueueUrl"]
             messages = receive(queue_url)
         except ClientError as e:
             print(f"  queue error: {e}; retrying")

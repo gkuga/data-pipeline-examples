@@ -10,8 +10,11 @@ from datetime import datetime, timezone
 
 from common import EDGE_BATCH_GATEWAY_URL
 
+GATEWAY_URL = os.environ.get("EDGE_GATEWAY_URL", EDGE_BATCH_GATEWAY_URL)
+
 WINDOW_SECONDS = int(os.environ.get("EDGE_WINDOW_SECONDS", "10"))
 EDGE_DIR = os.environ.get("EDGE_DIR", "edge")
+LOSE_BATCH_RATE = float(os.environ.get("LOSE_BATCH_RATE", "0"))
 
 
 def say(line):
@@ -62,9 +65,13 @@ class Edge:
             stamp = name.removesuffix(".jsonl")
             window = f"{stamp[:4]}/{stamp[4:6]}/{stamp[6:8]}/{stamp[8:]}"
             batch_id = f"{self.device}-{stamp}"
+            if random.random() < LOSE_BATCH_RATE:
+                os.remove(path)
+                say(f"{self.device}: lost {batch_id} before sending it")
+                continue
             body = open(path, "rb").read()
             req = urllib.request.Request(
-                f"{EDGE_BATCH_GATEWAY_URL}/batches", data=body, method="POST",
+                f"{GATEWAY_URL}/batches", data=body, method="POST",
                 headers={"X-Batch-Id": batch_id, "X-Window": window},
             )
             try:
@@ -74,8 +81,8 @@ class Edge:
                 say(f"{self.device}: sending {batch_id} failed: {e}; keeping it")
                 return
             os.remove(path)
-            say(f"{self.device}: sent {batch_id} ({len(body.splitlines())} readings) "
-                f"-> {reply['key']} registered={reply['registered']}")
+            registered = f" registered={reply['registered']}" if "registered" in reply else ""
+            say(f"{self.device}: sent {batch_id} ({len(body.splitlines())} readings) -> {reply['key']}{registered}")
 
     def run(self, seconds):
         end = time.time() + seconds

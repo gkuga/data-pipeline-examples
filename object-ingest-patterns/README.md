@@ -1,10 +1,11 @@
 # object-ingest-patterns
 
-Fourteen ways to make sure every reading sent to object storage gets processed, side by side.
+Fifteen ways to make sure every reading sent to object storage gets processed, side by side.
 They share the same storage, the same fake sensors and the same processing step. The first five
 differ in how the worker finds new objects; the next five change what the gateway's answer means
 or what is tracked; `split` separates readings that must be handled within seconds from the archive;
-`edge-batch` moves the buffering onto the edge; `ledger` is the request-ID design with a queue
+`edge-batch` moves the buffering onto the edge, and `edge-pull` does the same with no database
+on the write path, a worker that pulls, and progress per device; `ledger` is the request-ID design with a queue
 and a status table, as it is often proposed; and `edge-ledger` keeps that ledger but takes the ID from
 the edge and the database off the write path.
 
@@ -22,6 +23,7 @@ the edge and the database off the write path.
 | `outbox` | client POSTs to a gateway: PUT → one transaction writes an `outbox` row; a relay sends it to a queue | **inside** the write path | queue messages from the relay |
 | `split` | client POSTs to a gateway that sends the reading itself to a hot queue at once, and archives it in batches like `batch` | not used | hot path: queue messages carrying the reading; archive: window manifests |
 | `edge-batch` | the edge buffers readings on its own disk and POSTs one batch per window with its own batch ID; the gateway PUTs it under a key made from that ID | outside the write path | `registrations`, filled in by the reconciler |
+| `edge-pull` | like `edge-batch`, but the gateway only PUTs, under the minute it received the batch | outside the write path (the worker's own progress) | listing recent prefixes; workers split the devices between them and skip batch IDs already processed |
 | `ledger` | client POSTs to a gateway: `INSERT ledger (received)` → PUT → send the ID to a queue; the consumer processes and sets `done` | **inside** the write path | queue messages; a reconciler re-enqueues rows stuck in `received` |
 | `edge-ledger` | like `ledger`, but the key is the edge's (as in `idempotent`): PUT → `INSERT OR IGNORE ledger (received)` (allowed to fail) → send the ID to a queue (allowed to fail) | outside the write path (per-request rows) | queue messages; a reconciler records objects without a row and re-enqueues rows stuck in `received` |
 
@@ -50,6 +52,7 @@ results from the experiments below; the rest follows from the code.
 | `outbox` | gateway, **database**, S3 | object and outbox row written | new object (gateway's ID) | needed, not built: objects whose commit failed, measured: 6 objects, 5 rows | ~1 s (relay) | one per object, **inside the answer** |
 | `split` | gateway, S3 (archive); the hot queue is best effort | archived; hot path done or `hot=False` | archived twice (no ID); hot path skips repeats | not needed: manifests close windows | hot: tens of ms, measured; archive: after the window | none for the hot path |
 | `edge-batch` | edge disk, gateway, S3 | batch stored; the edge deletes its file | **same key**, measured: 0 copies in 162 readings | needed, built | after the edge's window (10 s here, 60 s in practice) | one per device per window |
+| `edge-pull` | edge disk, gateway, S3 | batch stored; the edge deletes its file | same key in the same minute, a second key in a later one; the worker skips it by batch ID, measured: 5 dropped answers, each batch processed once | not needed: the listing is the mechanism | after the edge's window, plus one scan (2 s) | one per batch and one per device, written by the worker |
 | `ledger` | gateway, **database**, S3, queue (a failed send answers `202`) | row, object and message written | **new ID and object**, measured: 6 readings became 14 objects, all processed | needed, built: re-enqueues rows stuck in `received` | at once; 15 s+ if the message was lost | one per object **before the PUT**, one more when done |
 | `edge-ledger` | gateway, S3 (row and message may fail: `202`) | object, row and message written | **same key and ID**, measured: 0 copies, the reading the edge gave up on was still processed | needed, built: records objects without a row, re-enqueues rows stuck in `received` | at once; 15 s+ if the row or message was lost | one per object after the PUT, one more when done |
 
@@ -243,6 +246,18 @@ flowchart LR
     rec -- "re-enqueue rows stuck in received" --> q
 ```
 
+`edge-pull`: the gateway only stores; workers pull, and each keeps how far every device it owns has got.
+
+```mermaid
+flowchart LR
+    edge[edge.py<br/>buffers on disk] -- "POST batch, batch ID" --> gw[edge_pull_gateway]
+    gw -- "PUT received-minute/device/batch ID" --> s3[(S3 edge-pull-raw)]
+    w0[edge_pull_worker 0] -- "LIST recent prefixes, own devices" --> s3
+    w1[edge_pull_worker 1] -- "LIST recent prefixes, own devices" --> s3
+    w0 -- "processed_batches, device_progress" --> db[(SQLite)]
+    w1 -- "processed_batches, device_progress" --> db
+```
+
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/)
@@ -274,6 +289,8 @@ Then start the pieces of the pattern you want and send readings:
 | `ledger` | `make ledger-gateway`, `make worker-ledger` and `make ledger-reconcile` | `make send PATTERN=ledger` |
 | `edge-ledger` | `make edge-ledger-gateway`, `make worker-edge-ledger` and `make edge-ledger-reconcile` | `make send PATTERN=edge-ledger` |
 | `edge-batch` | `make edge-batch-gateway`, `make worker-register` and `make reconcile` | `make edge` (runs 2 edges for 35 s; `ARGS="--devices 3 --seconds 120"`) |
+
+| `edge-pull` | `make edge-pull-gateway` and `make worker-edge-pull` (two workers: `ARGS="--workers 2 --index 0"` and `--index 1`; `--max-batches` caps a scan) | `make edge-pull` (same `ARGS` as `make edge`) |
 
 `register`, `idempotent`, `spool`, `presign` and `edge-batch` share `make worker-register` and `make reconcile`.
 
@@ -510,6 +527,54 @@ ledger|done|20
 In this run 6 readings became 14 objects and all 14 were processed; `sensor-2 #0` was processed four
 times, although the edge gave up on it after its third resend and counted it as failed.
 
+## Experiment: the edge buffers, the worker pulls
+
+`edge-pull` is `edge-batch` without the gateway's database write. The gateway PUTs the batch under the
+minute it received it and answers. Workers list the recent prefixes, take the devices assigned to them
+(`--workers`, `--index`), process up to `--max-batches` a scan, and record two things: the batch IDs they
+have processed, and per device the last sequence number processed without a gap. Run
+`make edge-pull-gateway` and two workers, then `make edge-pull ARGS="--devices 4 --seconds 45"`.
+
+Answers dropped (`DROP_RESPONSE_RATE=0.3 make edge-pull-gateway`): the edges resent five batches; each
+landed in the same minute, so on the same key, and each batch was processed once by its worker.
+
+```
+sensor-4: sending sensor-4-20261214100440 failed: Remote end closed connection without response; keeping it
+sensor-4: sending sensor-4-20261214100440 failed: Remote end closed connection without response; keeping it
+sensor-4: sent sensor-4-20261214100440 (10 readings) -> 2026/12/14/1004/sensor-4/sensor-4-20261214100440.jsonl
+...
+16 objects, 16 distinct batch IDs
+device_progress|sensor-1|35   (and 35 for the other three)
+```
+
+The gateway down for 75 s while the edges keep recording: the edges keep their files, and after the restart
+the backlog lands under the minute it arrived, so the listing sees it however old its windows are.
+
+```
+  75 sensor-1: sending sensor-1-20261214100540 failed: <urlopen error [Errno 61] Connection refused
+   1 sensor-1: sent sensor-1-20261214100540 (10 readings) -> 2026/12/14/1007/sensor-1/sensor-1-20261214100540.jsonl
+   ...
+  processed sensor-1-20261214100540: 10 readings, seq 47-56
+  ...
+  processed sensor-1-20261214100720: 10 readings, seq 147-156
+device_progress|sensor-1|156   (and 156 for the other three)
+```
+
+The edge loses batches before sending them (`LOSE_BATCH_RATE=0.2`): progress stops at the first gap of
+each device and the worker names the missing sequence numbers, while later batches are still processed.
+
+```
+sensor-3: lost sensor-3-20261214100730 before sending it
+  sensor-3: progress held at seq 156; seq 157-164 missing so far
+  processed sensor-3-20261214100750: 3 readings, seq 165-167
+device_progress|sensor-1|197
+device_progress|sensor-2|164
+device_progress|sensor-3|156
+device_progress|sensor-4|167
+```
+
+`sensor-1` lost its last batch (`100830`) and still shows 197: a gap shows only once a later batch arrives.
+
 ## Experiment: the ledger with the edge's ID
 
 `edge-ledger` changes two things in `ledger`. The key comes from the edge, as in `idempotent`, and the file
@@ -607,9 +672,16 @@ failures turned 6 readings into 14 objects.
   answer is a new request: the ledger then faithfully tracks, and the reconciler faithfully processes, every
   copy. The ledger cannot tell copies apart; only an ID from the edge can. Setting `done` after processing
   also means a failure between the two processes the object again on redelivery.
-- **edge-ledger keeps the ledger and drops the cost.** With the ID from the edge, the row is a
-  record of what storage already holds, not a permit to store it: `INSERT OR IGNORE` makes resends
-  harmless, a row missing after an outage or a crash is rebuilt from the listing, and the database can be
-  down without refusing readings. The status table still answers "which readings are not processed yet"
-  without a listing, and with one row per reading it can carry anything else to track per request.
+- **edge-ledger shows the ledger is optional.** With the ID from the edge, the row is a record of what
+  storage already holds, not a permit to store it: `INSERT OR IGNORE` makes resends harmless and the
+  database can be down without refusing readings. But a row that may fail is a row nothing depends on:
+  the listing reconciler is what guarantees processing, so the ledger is an index that can be rebuilt,
+  kept only if something needs to look up one request.
+- **edge-pull keeps state only where the worker needs it.** The worker records what it processed; the
+  gateway records nothing. Because the worker pulls, it chooses how much to take per scan and how many
+  workers share the devices. Keys use the received minute, so the listing finds batches an edge held
+  for a long time (`edge-batch` keys use the edge's window and rely on the gateway's row instead), and a
+  batch resent in a later minute is a second object that the worker skips by batch ID. The per-device
+  sequence number tells how far each device has got and where readings went missing, in one row per
+  device; a device's last batch is only seen missing when the next one arrives.
 - **moto is a mock.** It mimics the S3 and SQS APIs, not their delivery guarantees.

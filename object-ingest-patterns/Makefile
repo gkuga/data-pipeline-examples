@@ -12,7 +12,7 @@ export PYTHONUNBUFFERED := 1
 	queue-outage idempotent-gateway spool-gateway batch-gateway worker-batch presign-gateway \
 	outbox-gateway relay worker-outbox split-gateway worker-hot worker-archive edge-batch-gateway \
 	edge ledger-gateway worker-ledger ledger-reconcile edge-ledger-gateway worker-edge-ledger \
-	edge-ledger-reconcile duplicates status clean
+	edge-ledger-reconcile edge-pull-gateway edge-pull worker-edge-pull duplicates status clean
 
 install:
 	uv sync
@@ -111,6 +111,15 @@ worker-edge-ledger:
 edge-ledger-reconcile:
 	uv run python edge_ledger_reconcile.py
 
+edge-pull-gateway:
+	uv run python edge_pull_gateway.py
+
+edge-pull:
+	EDGE_GATEWAY_URL=http://localhost:8092 EDGE_DIR=edge-pull uv run python edge.py $(ARGS)
+
+worker-edge-pull:
+	uv run python edge_pull_worker.py $(ARGS)
+
 duplicates:
 	uv run python count_duplicates.py $(BUCKET)
 
@@ -124,7 +133,7 @@ queue-outage:
 	uv run python queue_outage.py 10 $(QUEUE)
 
 status:
-	@sqlite3 state.db "SELECT 'requests', status, count(*) FROM requests GROUP BY status; SELECT 'registrations', bucket, status, count(*) FROM registrations GROUP BY bucket, status; SELECT 'outbox', sent, count(*) FROM outbox GROUP BY sent; SELECT 'ledger', status, count(*) FROM ledger GROUP BY status; SELECT 'edge_ledger', status, count(*) FROM edge_ledger GROUP BY status; SELECT 'processed', bucket, count(*) FROM processed GROUP BY bucket;"
+	@sqlite3 state.db "SELECT 'requests', status, count(*) FROM requests GROUP BY status; SELECT 'registrations', bucket, status, count(*) FROM registrations GROUP BY bucket, status; SELECT 'outbox', sent, count(*) FROM outbox GROUP BY sent; SELECT 'ledger', status, count(*) FROM ledger GROUP BY status; SELECT 'edge_ledger', status, count(*) FROM edge_ledger GROUP BY status; SELECT 'processed', bucket, count(*) FROM processed GROUP BY bucket; SELECT 'processed_batches', device, count(*) FROM processed_batches GROUP BY device; SELECT 'device_progress', device, processed_through FROM device_progress;"
 
 clean:
-	rm -rf .venv state.db spool edge
+	rm -rf .venv state.db spool edge edge-pull

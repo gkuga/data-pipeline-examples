@@ -20,6 +20,7 @@ SPLIT_GATEWAY_URL = os.environ.get("SPLIT_GATEWAY_URL", "http://localhost:8088")
 EDGE_BATCH_GATEWAY_URL = os.environ.get("EDGE_BATCH_GATEWAY_URL", "http://localhost:8089")
 LEDGER_GATEWAY_URL = os.environ.get("LEDGER_GATEWAY_URL", "http://localhost:8090")
 EDGE_LEDGER_GATEWAY_URL = os.environ.get("EDGE_LEDGER_GATEWAY_URL", "http://localhost:8091")
+EDGE_PULL_GATEWAY_URL = os.environ.get("EDGE_PULL_GATEWAY_URL", "http://localhost:8092")
 CRASH_AFTER_PUT_RATE = float(os.environ.get("CRASH_AFTER_PUT_RATE", "0"))
 DROP_RESPONSE_RATE = float(os.environ.get("DROP_RESPONSE_RATE", "0"))
 
@@ -37,6 +38,7 @@ SPLIT_BUCKET = "split-archive"
 EDGE_BATCH_BUCKET = "edge-batch-raw"
 LEDGER_BUCKET = "ledger-raw"
 EDGE_LEDGER_BUCKET = "edge-ledger-raw"
+EDGE_PULL_BUCKET = "edge-pull-raw"
 QUEUE_NAME = "events"
 DLQ_NAME = "events-dlq"
 ENQUEUE_QUEUE_NAME = "enqueue-events"
@@ -81,6 +83,18 @@ CREATE TABLE edge_ledger (
     status      TEXT NOT NULL,
     created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     requeued_at TEXT
+);
+CREATE TABLE processed_batches (
+    batch_id     TEXT PRIMARY KEY,
+    device       TEXT NOT NULL,
+    key          TEXT NOT NULL,
+    first_seq    INTEGER NOT NULL,
+    last_seq     INTEGER NOT NULL,
+    processed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE device_progress (
+    device            TEXT PRIMARY KEY,
+    processed_through INTEGER NOT NULL
 );
 CREATE TABLE processed (
     bucket       TEXT NOT NULL,

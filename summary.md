@@ -1,0 +1,146 @@
+# Summary: storing sensor data and knowing how far it has been processed
+
+What the examples in this repository show, put together. Numbers marked *measured* come from the
+experiments in the example READMEs; everything runs locally, so they show behaviour, not capacity.
+
+## 1. The problem
+
+Edge computers send readings. Every reading must be stored, and then processed, and someone must be able
+to say how far processing has got. Whatever the transport (REST, MQTT, Kafka), the problem splits in two:
+
+- **Storing**: where is the first copy that survives a crash, and what does the answer to the edge mean?
+- **Processing**: how does a worker find new data, and how does it know what it has already done?
+
+```mermaid
+flowchart LR
+    edge[Edge] -- "REST / MQTT / Kafka" --> door[Front door]
+    door --> durable[(First durable copy)]
+    durable -- "batches" --> s3[(Object storage<br/>the record)]
+    s3 --> worker[Worker]
+    worker -- "how far?" --> progress[(Progress)]
+    durable -. "real-time path" .-> hot[Real-time consumer]
+```
+
+## 2. Storing: the first durable copy
+
+The answer the edge gets is only worth as much as the copy behind it. Until that copy exists, the
+sender has to keep the data itself.
+
+| First durable copy | Example | What the answer means | Measured |
+| --- | --- | --- | --- |
+| Edge disk | `edge-batch`, `edge-pull` | the edge deletes its file only after the batch is stored | gateway down 75 s: nothing lost, sequence numbers continuous |
+| Gateway disk | `spool` | on one server's disk | keeps answering with S3, queue and database down |
+| Broker | `mqtt-ingest` | QoS 1 PUBACK: in the broker's memory | `kill -9` of the broker lost acknowledged readings |
+| Log | `log-first-nats` (Kafka stand-in) | written to the stream | consumers resume where they stopped |
+| Time series database | `tsdb-iceberg` | vmagent has it, then VictoriaMetrics | VictoriaMetrics down 20 s: no gaps, no duplicates |
+| Object storage | `notify`, `list`, `idempotent` | stored | — |
+| Database first, then storage | `gateway`, `ledger` | row, object (and message) written | database locked: readings refused with `503` |
+
+Object storage priced per request makes one object per reading too expensive at volume, so readings
+are batched before they reach it. MQTT and Kafka then end up in the same shape as `edge-pull`: a buffer
+in front, batches written to object storage, and workers that pull. What differs is where the buffer
+lives and how durable it is.
+
+```mermaid
+flowchart LR
+    subgraph rest["REST (edge-pull)"]
+        e1[Edge disk] --> g1[Gateway] --> s1[(Object storage)]
+    end
+    subgraph mqtt["MQTT"]
+        e2[Edge] --> b2[Broker] --> k2[Sink, batches] --> s2[(Object storage)]
+    end
+    subgraph log["Kafka / NATS"]
+        e3[Edge] --> l3[(Log)] --> a3[Archiver, batches] --> s3[(Object storage)]
+    end
+```
+
+## 3. Constraints
+
+The design is a trade between these. Each one moves the buffer, the batch size or the processing unit.
+
+| Constraint | What it pushes towards |
+| --- | --- |
+| **Data volume** | batches instead of one object (and one database row) per reading |
+| **Real-time needs** | a separate path that does not wait for a batch (`split`, a stream, a time series database); batches only for the archive |
+| **Money** | fewer requests (batches; object storage and queues are often priced per request, LIST included), cheaper storage, less data transfer |
+| **Operating cost** | fewer moving parts; managed or single-binary components; no reconciler that someone has to watch |
+| **Acceptable loss** | where the first durable copy is, and whether the edge keeps data until it is stored |
+| **Duplicates and order** | IDs from the edge (device, sequence number) so resends are harmless and gaps are visible; processing that tolerates repeats |
+| **Late data and clocks** | keys by received time so listings find late batches; watermarks with a lag; re-processing a closed window |
+| **Edge resources** | disk to hold a backlog for as long as the server can be unreachable; power loss; intermittent links |
+| **Failure domains** | which component may be down without refusing data (only designs with the database first refused, *measured*) |
+| **How the data is read later** | per-reading queries suit a time series database; analysis suits columnar files (Iceberg / Parquet) |
+| **Platform features** | storage without event notifications rules out `notify`; available managed queues, streams, catalogs |
+| **Security** | credentials on the edge (presigned URLs move them to the gateway); who may write where |
+
+Real time and per-request pricing pull against each other: real time wants every reading sent at once,
+the price wants few large writes. The way out is to not send real-time readings through object storage.
+
+```mermaid
+flowchart TD
+    q1{"Needed within seconds?"} -- yes --> hot["Real-time path: queue, stream or TSDB<br/>per reading"]
+    q1 -- no --> batch["Batch on the edge or in a buffer"]
+    hot --> archive["Archive in batches as well"]
+    batch --> s3[(Object storage)]
+    archive --> s3
+```
+
+## 4. Processing: knowing how far it has got
+
+Every way below delivers at least once. A crash between processing and recording means processing again,
+so processing must tolerate repeats.
+
+| Way | Example | Tracks | Weak spot |
+| --- | --- | --- | --- |
+| Notifications the platform promises at least once | `notify` (S3 → SQS), `s3-sqs-moto` | nothing of its own; failures go to a DLQ | needs storage that sends events |
+| Listing plus a processed record | `list`, `edge-pull` | processed keys or batch IDs | only sees the lookback; keys must use the received time |
+| Log offsets | `log-first-nats` | one offset per consumer | needs a log in front |
+| Watermarks | `edge-pull` (per device), `tsdb-iceberg` (per time window) | one row per device, or one table property | the last batch is seen missing only when the next arrives; late data needs a re-export |
+| A row per stored object | `register`, `ledger`, `edge-ledger` | one row per object | grows with objects; a reconciler is still needed |
+
+```mermaid
+flowchart LR
+    subgraph notify["Notifications"]
+        n1[(Storage)] -- event --> n2[[Queue]] --> n3[Worker]
+    end
+    subgraph pull["Listing + processed record"]
+        p1[Worker] -- LIST --> p2[(Storage)]
+        p1 --> p3[(Processed IDs,<br/>progress per device)]
+    end
+    subgraph offsets["Log offsets"]
+        o1[(Log)] --> o2[Consumer] -- commit offset --> o1
+    end
+```
+
+A watermark answers "how far" in one row per device: the last sequence number processed without a gap.
+Where it stops is where readings are missing (*measured*: a lost batch held progress and named the
+missing sequence numbers, while later batches were still processed).
+
+## 5. Why a request ID per stored object is hard
+
+The proposal: the database hands out a request ID, the gateway stores the object under it, sends the ID
+to a queue, and the consumer processes it and marks it done (`ledger`).
+
+- **Accepting stops with the database.** The gateway needs the ID before it can store anything; with the
+  database locked it refused readings (*measured*).
+- **Resends become new requests.** An edge that never got its answer resends, and gets a new ID: 6
+  readings became 14 objects, all processed (*measured*). Only an ID from the edge stops that.
+- **Fixing it makes the database optional.** With the edge's ID and the PUT first (`edge-ledger`), the row
+  may fail, and the listing reconciler is what guarantees processing. A row that may fail is a row nothing
+  depends on.
+- **The processing unit is tied to the storage unit.** One row and one message per object. Processing
+  many at once means dropping the per-ID messages and claiming rows in batches from the table, and the
+  row count still grows with the objects.
+
+Tracking per device and sequence number (`edge-pull`) gives the same answer, how far and what is missing,
+in one row per device, with nothing added to the write path.
+
+## 6. Where each example fits
+
+| Example | Storing | Processing |
+| --- | --- | --- |
+| [s3-sqs-moto](s3-sqs-moto) | object storage that notifies | at-least-once notifications, DLQ |
+| [object-ingest-patterns](object-ingest-patterns) | fifteen ways, from database first to the edge's disk | notifications, listing, rows per object, watermarks |
+| [mqtt-ingest](mqtt-ingest) | MQTT broker, then batches | rows per batch |
+| [log-first-nats](log-first-nats) | a log (Kafka stand-in), then batches | log offsets, replay |
+| [tsdb-iceberg](tsdb-iceberg) | a time series database, then Iceberg | a watermark per time window |

@@ -3,6 +3,9 @@
 Small examples for trying data pipeline building blocks locally. Each directory is
 independent: run `make` inside it. Each README lists what it needs.
 
+[summary.md](summary.md) puts the findings together: where the first durable copy is, the constraints
+(volume, real time, money, operations and more), and the ways to know how far processing has got.
+
 | Directory | What it shows |
 | --- | --- |
 | [s3-sqs-moto](s3-sqs-moto) | A PUT to S3 makes S3 itself send an event to SQS; a consumer reads the event and prints the object. Failed messages are redelivered and move to a DLQ after 3 tries. Runs on moto. |

@@ -1,0 +1,9 @@
+[project]
+name = "s3-sqs-moto"
+version = "0.1.0"
+description = "S3 PUT -> SQS notification -> consumer, on moto"
+requires-python = ">=3.12"
+dependencies = [
+    "boto3",
+    "moto[server]",
+]

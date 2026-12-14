@@ -1,0 +1,2 @@
+This file makes the consumer FAIL,
+so the message is redelivered and ends up in the DLQ.

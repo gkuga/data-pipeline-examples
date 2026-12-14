@@ -1,0 +1,9 @@
+[project]
+name = "object-ingest-patterns"
+version = "0.1.0"
+description = "Ways to track objects written to S3: notifications, request IDs, listing"
+requires-python = ">=3.12"
+dependencies = [
+    "boto3",
+    "moto[server]",
+]

@@ -1,0 +1,10 @@
+[project]
+name = "log-first-nats"
+version = "0.1.0"
+description = "Log first: sensors write to a NATS JetStream stream, consumers process and archive to S3"
+requires-python = ">=3.12"
+dependencies = [
+    "boto3",
+    "moto[server]",
+    "nats-py",
+]

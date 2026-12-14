@@ -1,0 +1,2 @@
+Hello from S3!
+This file was PUT, and S3 told SQS about it.

@@ -1,0 +1,10 @@
+[project]
+name = "mqtt-ingest"
+version = "0.1.0"
+description = "MQTT as the front door: a broker buffers, one sink batches readings into S3"
+requires-python = ">=3.12"
+dependencies = [
+    "boto3",
+    "moto[server]",
+    "paho-mqtt>=2.0",
+]

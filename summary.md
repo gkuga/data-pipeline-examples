@@ -24,7 +24,9 @@ flowchart LR
 ## 2. Storing: the first durable copy
 
 The answer the edge gets is only worth as much as the copy behind it. Until that copy exists, the
-sender has to keep the data itself.
+sender has to keep the data itself. Object storage need not be on the write path at all: a database that
+stores the readings, such as a distributed SQL database or the time series database below, can be the
+first copy, with object storage only as a later archive.
 
 | First durable copy | Example | What the answer means | Measured |
 | --- | --- | --- | --- |
@@ -33,8 +35,9 @@ sender has to keep the data itself.
 | Broker | `mqtt-ingest` | QoS 1 PUBACK: in the broker's memory | `kill -9` of the broker lost acknowledged readings |
 | Log | `log-first-nats` (Kafka stand-in) | written to the stream | consumers resume where they stopped |
 | Time series database | `tsdb-iceberg` | vmagent has it, then VictoriaMetrics | VictoriaMetrics down 20 s: no gaps, no duplicates |
-| Object storage | `notify`, `list`, `idempotent` | stored | — |
-| Database first, then storage | `gateway`, `ledger` | row, object (and message) written | database locked: readings refused with `503` |
+| Object storage, each reading PUT as it arrives | `notify`, `list`, `idempotent` | stored | not measured: no buffer in front, so nothing to take down |
+| Object storage, behind a request-ID row | `gateway`, `ledger` | the database row (ID and status only, no readings), the object (and message) written | database locked: readings refused with `503` |
+| Database holding the readings themselves (TiDB, PostgreSQL) | none yet | committed (and replicated, in a distributed database) | not measured |
 
 Object storage priced per request makes one object per reading too expensive at volume, so readings
 are batched before they reach it. MQTT and Kafka then end up in the same shape as `edge-pull`: a buffer
@@ -53,6 +56,41 @@ flowchart LR
         e3[Edge] --> l3[(Log)] --> a3[Archiver, batches] --> s3[(Object storage)]
     end
 ```
+
+### A database or object storage as the base
+
+A database that scales writes, such as TiDB, is a good candidate for holding the readings themselves.
+Each commit is replicated, SQL and transactions work on any columns, a primary key of device and
+sequence number makes the watermark a query, and a change feed (TiCDC) can feed processing at least once.
+Storing then needs no second write that can disagree with the first.
+
+Its cost grows with both the data kept (three replicas on SSD) and the peak write rate (nodes sized for
+every row). Object storage is far cheaper per GB and, with batches, needs few requests. So the volume
+decides which one is the base:
+
+- **Moderate volume**: the database is the base. It keeps a recent period, for example a year, in
+  monthly partitions; each closed month is exported to object storage (Iceberg), checked against the
+  source, and only then dropped. The export watermark is committed with the data, as in `tsdb-iceberg`.
+- **Very large volume**: object storage is the base and holds every reading, written in batches
+  (`edge-pull`, a log, a sink). The database or time series database holds only what must be queried
+  fast, such as recent days or aggregates, as a copy built from the record.
+
+```mermaid
+flowchart LR
+    subgraph moderate["Moderate volume: database first"]
+        e1[Edge] --> d1[(TiDB<br/>recent year)]
+        d1 -- "closed months, then DROP" --> s1[(Object storage<br/>archive)]
+    end
+    subgraph large["Very large volume: object storage first"]
+        e2[Edge] -- batches --> s2[(Object storage<br/>every reading)]
+        s2 -- "recent or aggregated" --> d2[(TiDB / TSDB<br/>fast queries)]
+    end
+```
+
+Where the line falls depends on the device count, the sending interval, the bytes per reading, the
+retention and the provider's prices; none of these were measured here. Points still to check for TiDB:
+write hotspots with keys that only grow, such as time (`AUTO_RANDOM` or key design), the operating cost of
+running PD, TiKV and TiDB, and whether a managed offering exists on the target cloud.
 
 ## 3. Constraints
 
@@ -95,6 +133,7 @@ so processing must tolerate repeats.
 | Notifications the platform promises at least once | `notify` (S3 → SQS), `s3-sqs-moto` | nothing of its own; failures go to a DLQ | needs storage that sends events |
 | Listing plus a processed record | `list`, `edge-pull` | processed keys or batch IDs | only sees the lookback; keys must use the received time |
 | Log offsets | `log-first-nats` | one offset per consumer | needs a log in front |
+| Queries or a change feed on the database | none yet (for example TiCDC on TiDB) | a time or sequence watermark, or the feed's own position | not measured; a change feed delivers at least once, like notifications |
 | Watermarks | `edge-pull` (per device), `tsdb-iceberg` (per time window) | one row per device, or one table property | the last batch is seen missing only when the next arrives; late data needs a re-export |
 | A row per stored object | `register`, `ledger`, `edge-ledger` | one row per object | grows with objects; a reconciler is still needed |
 

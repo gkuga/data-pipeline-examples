@@ -32,7 +32,7 @@ figures are an example that shows the arithmetic.
 | **Size per reading** | bytes, with keys and timestamps | volume, batch size, database row size |
 | **Sending interval** | every second, every minute, every hour | readings per second, how long a batch takes to fill |
 | **Regular or by event** | fixed interval, on change, alarms | whether the average rate says anything about the peak |
-| **Bursts** | backlog resent after a link or server outage | peak write rate, buffer and edge disk size |
+| **Load variability** | how far the rate swings (standard deviation, coefficient of variation), how high peaks go (peak-to-average ratio, p95 / p99 rate per second), how often they come, how long they last, how fast they rise; causes such as backlog resent after an outage, devices sending in step, alarm storms, fleet growth | peak write rate, buffer and edge disk size, whether autoscaling keeps up |
 | **Device count** | now and in a few years | volume |
 | **Latency needed** | seconds, minutes or hours until someone uses a reading | whether a separate real-time path is needed |
 | **Retention** | how long readings are kept, and how often old ones are read | database or object storage as the base |
@@ -50,7 +50,10 @@ readings per second × 86,400 × bytes per reading. For example, 10,000 devices 
 - one object per minute for all devices, combined in a buffer (60,000 readings, 12 MB): 1,440 requests a day;
 - after a one-hour outage, every device resends 360 readings: 3.6 million on top of the normal rate.
 
-The average rate sizes storage; the peak after an outage sizes the front door and the database.
+The average rate sizes storage; the peaks size the front door and the database. How high a peak goes
+matters less than how long it lasts and how often it comes. A short, high peak can wait in a buffer
+while the back end runs at the average rate. A long one has to be worked off, so the buffer must hold it
+or the back end must scale. One that comes every day is the normal load, not an exception.
 
 ## 3. Storing: the first durable copy
 
@@ -131,6 +134,7 @@ The design is a trade between these. Each one moves the buffer, the batch size o
 | Constraint | What it pushes towards |
 | --- | --- |
 | **Data volume** | batches instead of one object (and one database row) per reading |
+| **Load variability** | a buffer in front (edge disk, spool, broker, log) that absorbs peaks so the back end is sized for the average; otherwise everything sized for the peak. Spread resends with jitter and rate limits, and answer `429` / `503` so the edge waits |
 | **Real-time needs** | a separate path that does not wait for a batch (`split`, a stream, a time series database); batches only for the archive |
 | **Money** | fewer requests (batches; object storage and queues are often priced per request, LIST included), cheaper storage, less data transfer |
 | **Operating cost** | fewer moving parts; managed or single-binary components; no reconciler that someone has to watch |

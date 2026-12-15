@@ -21,7 +21,38 @@ flowchart LR
     durable -. "real-time path" .-> hot[Real-time consumer]
 ```
 
-## 2. Storing: the first durable copy
+## 2. Data profile
+
+Most choices below are settled by what arrives and how often. None of this was measured here; the
+figures are an example that shows the arithmetic.
+
+| Property | What to find out | What it decides |
+| --- | --- | --- |
+| **Shape of a reading** | a few scalar values, or a waveform, image or file | small readings must be batched; large ones can be stored one object each |
+| **Size per reading** | bytes, with keys and timestamps | volume, batch size, database row size |
+| **Sending interval** | every second, every minute, every hour | readings per second, how long a batch takes to fill |
+| **Regular or by event** | fixed interval, on change, alarms | whether the average rate says anything about the peak |
+| **Bursts** | backlog resent after a link or server outage | peak write rate, buffer and edge disk size |
+| **Device count** | now and in a few years | volume |
+| **Latency needed** | seconds, minutes or hours until someone uses a reading | whether a separate real-time path is needed |
+| **Retention** | how long readings are kept, and how often old ones are read | database or object storage as the base |
+| **Identity** | device ID and sequence number on every reading | harmless resends, visible gaps, watermarks |
+
+Volume follows from three numbers: readings per second = devices / interval, and bytes per day =
+readings per second × 86,400 × bytes per reading. For example, 10,000 devices sending 200 bytes every
+10 seconds:
+
+- 1,000 readings per second, 86.4 million a day;
+- about 17 GB a day raw, about 6.3 TB a year before compression and replicas;
+- one object per reading: 86.4 million PUT requests a day, about USD 430 a day at USD 0.005 per 1,000
+  requests;
+- one object per device every 10 minutes (60 readings, 12 KB): 1.44 million requests a day;
+- one object per minute for all devices, combined in a buffer (60,000 readings, 12 MB): 1,440 requests a day;
+- after a one-hour outage, every device resends 360 readings: 3.6 million on top of the normal rate.
+
+The average rate sizes storage; the peak after an outage sizes the front door and the database.
+
+## 3. Storing: the first durable copy
 
 The answer the edge gets is only worth as much as the copy behind it. Until that copy exists, the
 sender has to keep the data itself. Object storage need not be on the write path at all: a database that
@@ -88,11 +119,12 @@ flowchart LR
 ```
 
 Where the line falls depends on the device count, the sending interval, the bytes per reading, the
-retention and the provider's prices; none of these were measured here. Points still to check for TiDB:
-write hotspots with keys that only grow, such as time (`AUTO_RANDOM` or key design), the operating cost of
-running PD, TiKV and TiDB, and whether a managed offering exists on the target cloud.
+retention and the provider's prices (see 2. Data profile); none of these were measured here. Points
+still to check for TiDB: write hotspots with keys that only grow, such as time (`AUTO_RANDOM` or key
+design), the operating cost of running PD, TiKV and TiDB, and whether a managed offering exists on the
+target cloud.
 
-## 3. Constraints
+## 4. Constraints
 
 The design is a trade between these. Each one moves the buffer, the batch size or the processing unit.
 
@@ -123,7 +155,7 @@ flowchart TD
     archive --> s3
 ```
 
-## 4. Processing: knowing how far it has got
+## 5. Processing: knowing how far it has got
 
 Every way below delivers at least once. A crash between processing and recording means processing again,
 so processing must tolerate repeats.
@@ -155,7 +187,7 @@ A watermark answers "how far" in one row per device: the last sequence number pr
 Where it stops is where readings are missing (*measured*: a lost batch held progress and named the
 missing sequence numbers, while later batches were still processed).
 
-## 5. Why a request ID per stored object is hard
+## 6. Why a request ID per stored object is hard
 
 The proposal: the database hands out a request ID, the gateway stores the object under it, sends the ID
 to a queue, and the consumer processes it and marks it done (`ledger`).
@@ -174,7 +206,7 @@ to a queue, and the consumer processes it and marks it done (`ledger`).
 Tracking per device and sequence number (`edge-pull`) gives the same answer, how far and what is missing,
 in one row per device, with nothing added to the write path.
 
-## 6. Where each example fits
+## 7. Where each example fits
 
 | Example | Storing | Processing |
 | --- | --- | --- |

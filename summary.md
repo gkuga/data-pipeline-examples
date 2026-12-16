@@ -214,8 +214,8 @@ in one row per device, with nothing added to the write path.
 
 | Example | Storing | Processing |
 | --- | --- | --- |
-| [s3-sqs-moto](s3-sqs-moto) | object storage that notifies | at-least-once notifications, DLQ |
-| [object-ingest-patterns](object-ingest-patterns) | fifteen ways, from database first to the edge's disk | notifications, listing, rows per object, watermarks |
-| [mqtt-ingest](mqtt-ingest) | MQTT broker, then batches | rows per batch |
-| [log-first-nats](log-first-nats) | a log (Kafka stand-in), then batches | log offsets, replay |
-| [tsdb-iceberg](tsdb-iceberg) | a time series database, then Iceberg | a watermark per time window |
+| [s3-sqs-moto](python/s3-sqs-moto) | object storage that notifies | at-least-once notifications, DLQ |
+| [object-ingest-patterns](python/object-ingest-patterns) | fifteen ways, from database first to the edge's disk | notifications, listing, rows per object, watermarks |
+| [mqtt-ingest](python/mqtt-ingest) | MQTT broker, then batches | rows per batch |
+| [log-first-nats](python/log-first-nats) | a log (Kafka stand-in), then batches | log offsets, replay |
+| [tsdb-iceberg](python/tsdb-iceberg) | a time series database, then Iceberg | a watermark per time window |

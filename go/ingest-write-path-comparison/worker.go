@@ -22,6 +22,8 @@ func runWorker(cfg config, db *sql.DB, store *s3.Client) {
 		step = drainInbox
 	case patternF, patternG:
 		step = readArrivals
+	default:
+		log.Panicf("no worker step for PATTERN=%s", cfg.pattern)
 	}
 	ctx := context.Background()
 	for range time.Tick(2 * time.Second) {

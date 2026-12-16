@@ -32,6 +32,8 @@ func runGateway(cfg config, db *sql.DB, store *s3.Client) {
 		handler = asyncArrivalLogHandler(store, ignoreLateMarker, cfg.slowMarkerRate, cfg.crashRate)
 	case patternG:
 		handler = asyncArrivalLogHandler(store, insertRowForLateMarker(db), cfg.slowMarkerRate, cfg.crashRate)
+	default:
+		log.Panicf("no handler for PATTERN=%s", cfg.pattern)
 	}
 	http.HandleFunc("POST /readings", handler)
 	log.Printf("gateway PATTERN=%s CRASH_AFTER_PUT_RATE=%g", cfg.pattern, cfg.crashRate)

@@ -1,0 +1,47 @@
+x-app: &app
+  build: .
+  image: ingest-app
+  depends_on:
+    mysql:
+      condition: service_healthy
+    s3:
+      condition: service_started
+  environment:
+    PATTERN: ${PATTERN:-A}
+    CRASH_AFTER_PUT_RATE: ${CRASH_AFTER_PUT_RATE:-0}
+    SLOW_MARKER_RATE: ${SLOW_MARKER_RATE:-0}
+    CLIENT_TIMEOUT: ${CLIENT_TIMEOUT:-5}
+    DEVICES: ${DEVICES:-3}
+    READINGS: ${READINGS:-200}
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: ingest
+    volumes:
+      - ./schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      test: mysqladmin ping -h 127.0.0.1 -proot
+      interval: 2s
+      retries: 30
+
+  s3:
+    image: rustfs/rustfs:1.0.7
+    command: /data
+    environment:
+      RUSTFS_ACCESS_KEY: admin
+      RUSTFS_SECRET_KEY: password
+
+  gateway:
+    <<: *app
+    command: gateway
+
+  worker:
+    <<: *app
+    command: worker
+
+  cli:
+    <<: *app
+    profiles: [cli]

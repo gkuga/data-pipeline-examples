@@ -219,3 +219,4 @@ in one row per device, with nothing added to the write path.
 | [mqtt-ingest](python/mqtt-ingest) | MQTT broker, then batches | rows per batch |
 | [log-first-nats](python/log-first-nats) | a log (Kafka stand-in), then batches | log offsets, replay |
 | [tsdb-iceberg](python/tsdb-iceberg) | a time series database, then Iceberg | a watermark per time window |
+| [ingest-write-path-comparison](go/ingest-write-path-comparison) | a database row first, or object storage first | rows per object, inbox markers, a position over UUIDv7 markers |

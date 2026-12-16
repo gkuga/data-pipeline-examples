@@ -22,7 +22,7 @@ const bucket = "readings"
 // Marker prefixes in the bucket. Markers are empty objects whose key names a
 // reading's object; they are not readings themselves.
 const (
-	inboxPrefix    = "inbox/"    // E: one marker per object not yet in the table
+	inboxPrefix    = "inbox/"    // E: one marker per object not yet in the table; E_Batch: one per batch of keys
 	arrivalsPrefix = "arrivals/" // F: arrivals/<UUIDv7>/<object key>, in arrival order
 )
 
@@ -73,6 +73,10 @@ const (
 	// lateMarkerAfter to put, the gateway inserts the row itself before it
 	// answers, so a marker the worker may miss already has its row.
 	patternG pattern = "G"
+	// patternEBatch is E, except that the gateway gathers the keys of
+	// markerBatchWindow into one marker, so a reading costs a fraction of a
+	// marker PUT, GET and delete instead of a whole one.
+	patternEBatch pattern = "E_Batch"
 )
 
 type config struct {
@@ -97,7 +101,7 @@ func loadConfig() config {
 		gateway:        env("GATEWAY_URL", "http://gateway:8080"),
 		clientTimeout:  time.Duration(env("CLIENT_TIMEOUT", 5)) * time.Second,
 	}
-	if !slices.Contains([]pattern{patternA, patternB, patternC, patternD, patternE, patternF, patternG}, cfg.pattern) {
+	if !slices.Contains([]pattern{patternA, patternB, patternC, patternD, patternE, patternF, patternG, patternEBatch}, cfg.pattern) {
 		log.Fatalf("unknown PATTERN %q", cfg.pattern)
 	}
 	return cfg

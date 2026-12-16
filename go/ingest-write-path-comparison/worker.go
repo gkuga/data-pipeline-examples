@@ -20,6 +20,8 @@ func runWorker(cfg config, db *sql.DB, store *s3.Client) {
 		step = indexNewObjects
 	case patternE:
 		step = drainInbox
+	case patternEBatch:
+		step = drainInboxBatches
 	case patternF, patternG:
 		step = readArrivals
 	default:

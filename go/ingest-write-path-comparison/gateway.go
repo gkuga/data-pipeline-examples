@@ -28,6 +28,8 @@ func runGateway(cfg config, db *sql.DB, store *s3.Client) {
 		handler = asyncHandler(store, cfg.crashRate)
 	case patternE:
 		handler = asyncInboxHandler(store, cfg.crashRate)
+	case patternEBatch:
+		handler = asyncInboxBatchHandler(store, cfg.crashRate)
 	case patternF:
 		handler = asyncArrivalLogHandler(store, ignoreLateMarker, cfg.slowMarkerRate, cfg.crashRate)
 	case patternG:
